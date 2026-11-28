@@ -19,6 +19,7 @@ import com.ucshoppinglist.data.PendingAction
 import com.ucshoppinglist.data.RealtimeClient
 import com.ucshoppinglist.data.ServerEvent
 import com.ucshoppinglist.data.ShoppingItem
+import com.ucshoppinglist.data.bulkToggleTarget
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -140,6 +141,37 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
         sendOrQueue(action)
     }
 
+    fun toggleAllItems() {
+        val items = _uiState.value.items
+        val done = bulkToggleTarget(items) ?: return
+        if (!realtimeClient.connected()) {
+            setError("Alle auswählen ist nur bei bestehender Verbindung möglich")
+            return
+        }
+        val checkedBy = if (done) _uiState.value.userName.ifBlank { "Jemand" } else ""
+        for (item in items.filter { item ->
+            (item.status.ifBlank { if (item.done) "done" else "open" } == "done") != done
+        }) {
+            if (!realtimeClient.toggleItem(item.id, done, checkedBy)) {
+                setError("Verbindung unterbrochen: Nicht alle Einträge konnten geändert werden")
+                return
+            }
+        }
+    }
+
+    fun clearList() {
+        if (!realtimeClient.connected()) {
+            setError("Liste leeren ist nur bei bestehender Verbindung möglich")
+            return
+        }
+        for (item in _uiState.value.items) {
+            if (!realtimeClient.removeItem(item.id)) {
+                setError("Verbindung unterbrochen: Die Liste wurde möglicherweise nur teilweise geleert")
+                return
+            }
+        }
+    }
+
     fun updateItem(item: ShoppingItem) {
         val action = PendingAction(
             type = "update",
@@ -155,9 +187,11 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
     fun createNewList(title: String = "Gemeinsame Einkaufsliste", listType: ListType = ListType.SHOPPING, shared: Boolean = true) {
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
-                listApi.createList(title, shared)
+                listApi.createList(title, shared, listType)
             }.onSuccess { access ->
-                val typed = access.copy(listType = listType)
+                val typed = if (access.listType == ListType.SHOPPING && listType != ListType.SHOPPING) {
+                    access.copy(listType = listType)
+                } else access
                 saveAccess(typed)
                 addToSavedLists(typed)
                 connectToList(typed)
@@ -308,11 +342,34 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
             realtimeClient.events.collect { event ->
                 when (event) {
                     is ServerEvent.Snapshot -> {
-                        _uiState.update { it.copy(items = event.items) }
+                        val detectedType = event.listType ?: detectListTypeFromItems(event.items)
+                        _uiState.update { state ->
+                            state.copy(
+                                items = event.items,
+                                currentListType = detectedType ?: state.currentListType
+                            )
+                        }
+                        // Listentyp in savedLists aktualisieren, falls er jetzt bekannt ist
+                        if (detectedType != null) {
+                            val listId = _uiState.value.currentListId
+                            val updatedSaved = _uiState.value.savedLists.map { l ->
+                                if (l.listId == listId && l.listType != detectedType) l.copy(listType = detectedType) else l
+                            }
+                            if (updatedSaved != _uiState.value.savedLists) {
+                                persistSavedLists(updatedSaved)
+                                _uiState.update { it.copy(savedLists = updatedSaved) }
+                            }
+                        }
                         flushQueueIfConnected()
                     }
                     is ServerEvent.ItemAdded -> {
-                        _uiState.update { it.copy(items = it.items + event.item) }
+                        _uiState.update { state ->
+                            val updatedItems = state.items + event.item
+                            state.copy(
+                                items = updatedItems,
+                                currentListType = detectListTypeFromItems(updatedItems) ?: state.currentListType
+                            )
+                        }
                         val listId = _uiState.value.currentListId
                         if (_uiState.value.notificationSettings[listId] == true) {
                             showItemNotification(event.item)
@@ -320,7 +377,11 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
                     }
                     is ServerEvent.ItemUpdated -> {
                         _uiState.update {
-                            it.copy(items = it.items.map { old -> if (old.id == event.item.id) event.item else old })
+                            val updatedItems = it.items.map { old -> if (old.id == event.item.id) event.item else old }
+                            it.copy(
+                                items = updatedItems,
+                                currentListType = detectListTypeFromItems(updatedItems) ?: it.currentListType
+                            )
                         }
                     }
                     is ServerEvent.ItemRemoved -> {
@@ -365,12 +426,20 @@ class ShoppingViewModel(application: Application) : AndroidViewModel(application
                 inviteCode = access.inviteCode,
                 listTitle = access.title,
                 currentListType = access.listType,
+                items = if (it.currentListId == access.listId) it.items else emptyList(),
                 showOnboarding = false,
                 connectionMessage = "Verbinde...",
                 errorMessage = ""
             )
         }
         realtimeClient.connect(access.listId)
+    }
+
+    private fun detectListTypeFromItems(items: List<ShoppingItem>): ListType? {
+        return when {
+            items.any { it.assignedTo.isNotBlank() } -> ListType.PLANNUNG
+            else -> null
+        }
     }
 
     private fun sendOrQueue(action: PendingAction) {

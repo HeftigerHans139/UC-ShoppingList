@@ -21,6 +21,13 @@ data class ShoppingItem(
     val checkedBy: String = ""
 )
 
+fun bulkToggleTarget(items: List<ShoppingItem>): Boolean? {
+    if (items.isEmpty()) return null
+    return items.any { item ->
+        item.status.ifBlank { if (item.done) "done" else "open" } != "done"
+    }
+}
+
 data class ListAccess(
     val listId: String,
     val inviteCode: String,
@@ -48,7 +55,7 @@ data class PendingAction(
 )
 
 sealed interface ServerEvent {
-    data class Snapshot(val items: List<ShoppingItem>) : ServerEvent
+    data class Snapshot(val items: List<ShoppingItem>, val listType: ListType? = null) : ServerEvent
     data class ItemAdded(val item: ShoppingItem) : ServerEvent
     data class ItemUpdated(val item: ShoppingItem) : ServerEvent
     data class ItemRemoved(val id: String) : ServerEvent

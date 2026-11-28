@@ -415,8 +415,9 @@ function handleHttp(req, res) {
     return readJsonBody(req, res, (body) => {
       const title = String(body?.title || "Gemeinsame Einkaufsliste").trim() || "Gemeinsame Einkaufsliste";
       const shared = body?.shared !== false;
-      const list = createList(title, shared);
-      sendJson(res, 201, { listId: list.id, inviteCode: list.inviteCode, title: list.title, shared: list.shared });
+      const listType = String(body?.listType || "SHOPPING").trim().toUpperCase();
+      const list = createList(title, shared, listType);
+      sendJson(res, 201, { listId: list.id, inviteCode: list.inviteCode, title: list.title, shared: list.shared, listType: list.listType });
     });
   }
 
@@ -429,7 +430,7 @@ function handleHttp(req, res) {
       if (!listId || !db.lists[listId]) return sendJson(res, 404, { error: "Code ungueltig" });
       const list = db.lists[listId];
       if (!list.shared) return sendJson(res, 403, { error: "Diese Liste wird nicht geteilt" });
-      sendJson(res, 200, { listId: list.id, inviteCode: list.inviteCode, title: list.title });
+      sendJson(res, 200, { listId: list.id, inviteCode: list.inviteCode, title: list.title, listType: list.listType || "SHOPPING" });
     });
   }
 
@@ -563,7 +564,7 @@ function sendError(socket, code, message) {
   }
 }
 
-function createList(title, shared = true) {
+function createList(title, shared = true, listType = "SHOPPING") {
   let inviteCode = "";
   do {
     inviteCode = createCode(6);
@@ -575,6 +576,7 @@ function createList(title, shared = true) {
     title,
     inviteCode,
     shared,
+    listType,
     items: []
   };
 
@@ -590,6 +592,26 @@ function normalizeItemStatus(rawStatus) {
     return normalized;
   }
   return null;
+}
+
+function normalizeListType(rawListType) {
+  const normalized = String(rawListType || "").trim().toUpperCase();
+  if (normalized === "SHOPPING" || normalized === "PLANNUNG" || normalized === "COOKING" || normalized === "NOTE") {
+    return normalized;
+  }
+  return null;
+}
+
+function inferListTypeFromList(list) {
+  if (!list || !Array.isArray(list.items)) {
+    return "SHOPPING";
+  }
+
+  if (list.items.some((item) => String(item?.assignedTo || "").trim())) {
+    return "PLANNUNG";
+  }
+
+  return "SHOPPING";
 }
 
 function loadDb() {
@@ -610,6 +632,7 @@ function loadDb() {
       // ensure new fields exist on old data
       for (const list of Object.values(parsed.lists)) {
         if (typeof list.shared !== "boolean") list.shared = true;
+        list.listType = normalizeListType(list.listType) || inferListTypeFromList(list);
         if (!Array.isArray(list.items)) list.items = [];
         for (const item of list.items) {
           item.quantity = typeof item.quantity === "string" ? item.quantity : "1";
@@ -632,6 +655,7 @@ function loadDb() {
         title: String(list?.title || "Gemeinsame Einkaufsliste"),
         inviteCode,
         shared: true,
+        listType: normalizeListType(list?.listType) || inferListTypeFromList(list),
         items: Array.isArray(list?.items) ? list.items : []
       };
       migrated.inviteToList[inviteCode] = listId;

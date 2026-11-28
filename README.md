@@ -7,6 +7,8 @@ Selbst hostbare Echtzeit-Einkaufsliste mit:
 - Zweistufiges Hinzufuegen: zuerst Artikelname, danach Menge
 - Liste erstellen oder per Einladungscode beitreten
 - Offline-Aktionsqueue auf dem Client (wird bei Reconnect automatisch gesendet)
+- Eintrag antippen oder lange gedrueckt halten, um Name, Menge bzw. Zusatz zu aendern oder den Eintrag zu loeschen
+- Alle Eintraege markieren oder Markierungen entfernen; die gesamte Liste nach Sicherheitsabfrage leeren. Diese Aktionen gelten unabhaengig vom Filter und benoetigen eine aktive Verbindung.
 
 ## Projektstruktur
 

@@ -20,8 +20,8 @@ class ListApi {
         httpBaseUrl = baseUrl.trim().removeSuffix("/")
     }
 
-    fun createList(title: String, shared: Boolean = true): ListAccess {
-        val payload = JSONObject().put("title", title).put("shared", shared)
+    fun createList(title: String, shared: Boolean = true, listType: ListType = ListType.SHOPPING): ListAccess {
+        val payload = JSONObject().put("title", title).put("shared", shared).put("listType", listType.name)
         val request = Request.Builder()
             .url("$httpBaseUrl/api/lists/create")
             .post(payload.toString().toRequestBody(jsonType))
@@ -36,7 +36,8 @@ class ListApi {
             return ListAccess(
                 listId = root.optString("listId"),
                 inviteCode = root.optString("inviteCode"),
-                title = root.optString("title", "Gemeinsame Einkaufsliste")
+                title = root.optString("title", "Gemeinsame Einkaufsliste"),
+                listType = parseListType(root.optString("listType", listType.name))
             )
         }
     }
@@ -57,7 +58,8 @@ class ListApi {
             return ListAccess(
                 listId = root.optString("listId"),
                 inviteCode = root.optString("inviteCode"),
-                title = root.optString("title", "Gemeinsame Einkaufsliste")
+                title = root.optString("title", "Gemeinsame Einkaufsliste"),
+                listType = parseListType(root.optString("listType", ""))
             )
         }
     }
@@ -124,8 +126,16 @@ class ListApi {
                 listId = root.optString("listId"),
                 inviteCode = root.optString("inviteCode"),
                 title = root.optString("title", "Gemeinsame Einkaufsliste"),
-                shared = root.optBoolean("shared", true)
+                shared = root.optBoolean("shared", true),
+                listType = parseListType(root.optString("listType", ""))
             )
         }
+    }
+
+    private fun parseListType(value: String): ListType = when (value.uppercase()) {
+        "PLANNUNG" -> ListType.PLANNUNG
+        "COOKING" -> ListType.COOKING
+        "NOTE" -> ListType.NOTE
+        else -> ListType.SHOPPING
     }
 }

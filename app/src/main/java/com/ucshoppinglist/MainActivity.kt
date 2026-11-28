@@ -11,6 +11,8 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,6 +23,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -34,6 +37,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FormatListBulleted
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PostAdd
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SettingsEthernet
@@ -46,6 +50,8 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ElevatedAssistChip
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -83,7 +89,21 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.ucshoppinglist.data.ListAccess
 import com.ucshoppinglist.data.ListType
 import com.ucshoppinglist.data.ShoppingItem
+import com.ucshoppinglist.data.bulkToggleTarget
 import com.ucshoppinglist.ui.ShoppingViewModel
+
+private enum class ItemFilter {
+    ALL,
+    OPEN,
+    PREPARED,
+    DONE,
+    MINE
+}
+
+private enum class EditItemField {
+    NAME,
+    DETAILS
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -108,7 +128,8 @@ fun ShoppingScreen(initialDeepLink: String = "", vm: ShoppingViewModel = viewMod
 
     var showNameDialog by remember { mutableStateOf(false) }
     var showQuantityDialog by remember { mutableStateOf(false) }
-    var showEditPlanningDialog by remember { mutableStateOf(false) }
+    var editingField by remember { mutableStateOf<EditItemField?>(null) }
+    var showClearListDialog by remember { mutableStateOf(false) }
     var showConnectionDialog by remember { mutableStateOf(state.showOnboarding) }
     var showListSwitcher by remember { mutableStateOf(false) }
     var showCreateList by remember { mutableStateOf(false) }
@@ -117,7 +138,9 @@ fun ShoppingScreen(initialDeepLink: String = "", vm: ShoppingViewModel = viewMod
     var pendingName by remember { mutableStateOf("") }
     var pendingQuantity by remember { mutableStateOf("1") }
     var pendingAssignedTo by remember { mutableStateOf("") }
+    var selectedFilter by remember { mutableStateOf(ItemFilter.ALL) }
     var editingItem by remember { mutableStateOf<ShoppingItem?>(null) }
+    var editingName by remember { mutableStateOf("") }
     var editingQuantity by remember { mutableStateOf("") }
     var editingAssignedTo by remember { mutableStateOf("") }
 
@@ -147,6 +170,18 @@ fun ShoppingScreen(initialDeepLink: String = "", vm: ShoppingViewModel = viewMod
         }
     }
 
+    LaunchedEffect(state.currentListType) {
+        if (state.currentListType != ListType.PLANNUNG && selectedFilter == ItemFilter.MINE) {
+            selectedFilter = ItemFilter.ALL
+        }
+    }
+
+    LaunchedEffect(state.currentListId) {
+        editingItem = null
+        editingField = null
+        showClearListDialog = false
+    }
+
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { /* Benachrichtigung best-effort, kein Fehler bei Ablehnung */ }
@@ -165,6 +200,7 @@ fun ShoppingScreen(initialDeepLink: String = "", vm: ShoppingViewModel = viewMod
         modifier = Modifier
             .fillMaxSize()
             .background(backgroundBrush)
+            .navigationBarsPadding()
     ) {
         Column(
             modifier = Modifier
@@ -249,27 +285,88 @@ fun ShoppingScreen(initialDeepLink: String = "", vm: ShoppingViewModel = viewMod
                 )
             }
 
+            val filteredItems = state.items.filter {
+                matchesFilter(
+                    item = it,
+                    filter = selectedFilter,
+                    listType = state.currentListType,
+                    userName = state.userName
+                )
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+            Text("Filter", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = selectedFilter == ItemFilter.ALL,
+                    onClick = { selectedFilter = ItemFilter.ALL },
+                    label = { Text("Alle") }
+                )
+                FilterChip(
+                    selected = selectedFilter == ItemFilter.OPEN,
+                    onClick = { selectedFilter = ItemFilter.OPEN },
+                    label = { Text("Offen") }
+                )
+                FilterChip(
+                    selected = selectedFilter == ItemFilter.PREPARED,
+                    onClick = { selectedFilter = ItemFilter.PREPARED },
+                    label = { Text("Vorbereitet") }
+                )
+                FilterChip(
+                    selected = selectedFilter == ItemFilter.DONE,
+                    onClick = { selectedFilter = ItemFilter.DONE },
+                    label = { Text("Fertig") }
+                )
+            }
+            if (state.currentListType == ListType.PLANNUNG) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = selectedFilter == ItemFilter.MINE,
+                        onClick = { selectedFilter = ItemFilter.MINE },
+                        label = { Text("Nur zustaendig: ${state.userName.ifBlank { "Ich" }}") }
+                    )
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(
+                    onClick = { vm.toggleAllItems() },
+                    enabled = state.items.isNotEmpty()
+                ) {
+                    Text(if (bulkToggleTarget(state.items) == false) "Alle Haken entfernen" else "Alle auswählen")
+                }
+                TextButton(
+                    onClick = { showClearListDialog = true },
+                    enabled = state.items.isNotEmpty()
+                ) {
+                    Text("Liste leeren", color = MaterialTheme.colorScheme.error)
+                }
+            }
+
             Spacer(modifier = Modifier.height(10.dp))
 
-            if (state.items.isEmpty()) {
+            if (filteredItems.isEmpty()) {
                 EmptyState()
             } else {
                 LazyColumn(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    items(state.items, key = { it.id }) { item ->
+                    items(filteredItems, key = { it.id }) { item ->
                         ItemRow(
                             item = item,
                             listType = state.currentListType,
                             onToggle = { checked -> vm.toggleDone(item, checked) },
                             onSetStatus = { status -> vm.setItemStatus(item, status) },
                             onDelete = { vm.removeItem(item) },
-                            onEdit = {
+                            onEdit = { field ->
                                 editingItem = item
+                                editingName = item.name
                                 editingQuantity = item.quantity
                                 editingAssignedTo = item.assignedTo
-                                showEditPlanningDialog = true
+                                editingField = field
                             }
                         )
                     }
@@ -429,7 +526,7 @@ fun ShoppingScreen(initialDeepLink: String = "", vm: ShoppingViewModel = viewMod
                         TextField(
                             value = pendingAssignedTo,
                             onValueChange = { pendingAssignedTo = it },
-                            label = { Text("Zustaendig") },
+                            label = { Text("Zuständig") },
                             placeholder = { Text("z. B. Alex") },
                             singleLine = true
                         )
@@ -492,47 +589,89 @@ fun ShoppingScreen(initialDeepLink: String = "", vm: ShoppingViewModel = viewMod
         )
     }
 
-    if (showEditPlanningDialog && editingItem != null) {
+    if (showClearListDialog) {
         AlertDialog(
-            onDismissRequest = { showEditPlanningDialog = false },
-            title = { Text("Bearbeiten: ${editingItem!!.name}") },
+            onDismissRequest = { showClearListDialog = false },
+            title = { Text("Gesamte Liste leeren?") },
+            text = { Text("Sind Sie sicher? Alle Einträge dieser Liste werden gelöscht, auch ausgefilterte Einträge.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    vm.clearList()
+                    showClearListDialog = false
+                }) { Text("Liste leeren", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearListDialog = false }) { Text("Abbrechen") }
+            }
+        )
+    }
+
+    val itemToEdit = editingItem
+    val fieldToEdit = editingField
+    if (fieldToEdit != null && itemToEdit != null) {
+        AlertDialog(
+            onDismissRequest = { editingField = null },
+            title = { Text(if (fieldToEdit == EditItemField.NAME) "Eintrag ändern" else "Details ändern") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OutlinedTextField(
-                        value = editingAssignedTo,
-                        onValueChange = { editingAssignedTo = it },
-                        label = { Text("Zustaendig") },
-                        placeholder = { Text("z. B. Martin") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = editingQuantity,
-                        onValueChange = { editingQuantity = it },
-                        label = { Text("Zusatz (optional)") },
-                        placeholder = { Text("z. B. die guten") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    if (fieldToEdit == EditItemField.NAME) {
+                        OutlinedTextField(
+                            value = editingName,
+                            onValueChange = { editingName = it },
+                            label = { Text("Name") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    } else {
+                        OutlinedTextField(
+                            value = editingQuantity,
+                            onValueChange = { editingQuantity = it },
+                            label = { Text(when (state.currentListType) {
+                                ListType.PLANNUNG -> "Zusatz (optional)"
+                                ListType.COOKING -> "Kommentar"
+                                else -> "Menge"
+                            }) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        if (state.currentListType == ListType.PLANNUNG) {
+                            OutlinedTextField(
+                                value = editingAssignedTo,
+                                onValueChange = { editingAssignedTo = it },
+                                label = { Text("Zuständig") },
+                                placeholder = { Text("z. B. Martin") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
                 }
             },
             confirmButton = {
                 TextButton(
+                    enabled = fieldToEdit != EditItemField.NAME || editingName.isNotBlank(),
                     onClick = {
-                        editingItem?.let { item ->
-                            val updated = item.copy(
-                                assignedTo = editingAssignedTo,
-                                quantity = editingQuantity
-                            )
+                        val currentItem = state.items.find { it.id == itemToEdit.id }
+                        if (currentItem != null) {
+                            val updated = if (fieldToEdit == EditItemField.NAME) {
+                                currentItem.copy(name = editingName.trim())
+                            } else {
+                                currentItem.copy(
+                                    assignedTo = editingAssignedTo.trim(),
+                                    quantity = editingQuantity.trim()
+                                )
+                            }
                             vm.updateItem(updated)
-                            showEditPlanningDialog = false
-                            editingItem = null
+                        } else {
+                            vm.setError("Eintrag nicht mehr vorhanden")
                         }
+                        editingField = null
+                        editingItem = null
                     }
                 ) { Text("Speichern") }
             },
             dismissButton = {
-                TextButton(onClick = { showEditPlanningDialog = false }) { Text("Abbrechen") }
+                TextButton(onClick = { editingField = null }) { Text("Abbrechen") }
             }
         )
     }
@@ -747,6 +886,7 @@ private fun EmptyState() {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ItemRow(
     item: ShoppingItem,
@@ -754,8 +894,9 @@ private fun ItemRow(
     onToggle: (Boolean) -> Unit,
     onSetStatus: (String) -> Unit,
     onDelete: () -> Unit,
-    onEdit: () -> Unit = {}
+    onEdit: (EditItemField) -> Unit
 ) {
+    var menuExpanded by remember { mutableStateOf(false) }
     val checkedByColors = listOf(
         Color(0xFF1565C0), Color(0xFF2E7D32), Color(0xFF6A1B9A),
         Color(0xFFE65100), Color(0xFF00695C), Color(0xFFC62828)
@@ -776,8 +917,13 @@ private fun ItemRow(
         else -> Color(0xFFFFFFFF)                        // Weiß
     }
 
+    Box(modifier = Modifier.fillMaxWidth()) {
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().combinedClickable(
+            onClick = { menuExpanded = true },
+            onLongClick = { menuExpanded = true },
+            onLongClickLabel = "Eintragsmenü öffnen"
+        ),
         colors = CardDefaults.cardColors(containerColor = cardColor)
     ) {
         Row(
@@ -886,14 +1032,36 @@ private fun ItemRow(
 
             // Buttons
             if (isPlanning) {
-                IconButton(onClick = onEdit, modifier = Modifier.size(36.dp)) {
+                IconButton(onClick = { onEdit(EditItemField.DETAILS) }, modifier = Modifier.size(36.dp)) {
                     Icon(Icons.Rounded.Edit, contentDescription = "Bearbeiten", modifier = Modifier.size(20.dp))
                 }
             }
 
+            IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Rounded.MoreVert, contentDescription = "Eintragsmenü", modifier = Modifier.size(20.dp))
+            }
             IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
                 Icon(Icons.Rounded.DeleteOutline, contentDescription = "Loeschen", modifier = Modifier.size(20.dp))
             }
+        }
+        DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+            DropdownMenuItem(text = { Text("Eintrag ändern") }, onClick = {
+                menuExpanded = false
+                onEdit(EditItemField.NAME)
+            })
+            DropdownMenuItem(text = { Text(when (listType) {
+                ListType.PLANNUNG -> "Zusatz ändern"
+                ListType.COOKING -> "Kommentar ändern"
+                else -> "Menge ändern"
+            }) }, onClick = {
+                menuExpanded = false
+                onEdit(EditItemField.DETAILS)
+            })
+            DropdownMenuItem(text = { Text("Löschen") }, onClick = {
+                menuExpanded = false
+                onDelete()
+            })
+        }
         }
     }
 }
@@ -908,4 +1076,25 @@ private fun nextPlanningStatus(status: String): String = when (status) {
     "open" -> "prepared"
     "prepared" -> "done"
     else -> "open"
+}
+
+private fun resolvedStatus(item: ShoppingItem): String {
+    return item.status.ifBlank {
+        if (item.done) "done" else "open"
+    }
+}
+
+private fun matchesFilter(item: ShoppingItem, filter: ItemFilter, listType: ListType, userName: String): Boolean {
+    val status = resolvedStatus(item)
+    return when (filter) {
+        ItemFilter.ALL -> true
+        ItemFilter.OPEN -> status == "open"
+        ItemFilter.PREPARED -> status == "prepared"
+        ItemFilter.DONE -> status == "done"
+        ItemFilter.MINE -> {
+            if (listType != ListType.PLANNUNG) return true
+            val me = userName.trim()
+            me.isNotBlank() && item.assignedTo.trim().equals(me, ignoreCase = true)
+        }
+    }
 }

@@ -1,7 +1,7 @@
 package com.ucshoppinglist.data
 
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.receiveAsFlow
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -22,8 +22,8 @@ class RealtimeClient {
     private var isConnected: Boolean = false
     private var connectionId: Int = 0  // wird bei jeder neuen Verbindung erhöht
 
-    private val _events = MutableSharedFlow<ServerEvent>(extraBufferCapacity = 64)
-    val events: SharedFlow<ServerEvent> = _events
+    private val _events = Channel<ServerEvent>(Channel.UNLIMITED)
+    val events = _events.receiveAsFlow()
 
     fun connect(listId: String) {
         if (socket != null && currentListId == listId && isConnected) return
@@ -41,7 +41,7 @@ class RealtimeClient {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 if (connectionId != myConnectionId) return
                 isConnected = true
-                _events.tryEmit(ServerEvent.Connection(true, "Live verbunden"))
+                _events.trySend(ServerEvent.Connection(true, "Live verbunden"))
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
@@ -52,14 +52,14 @@ class RealtimeClient {
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 if (connectionId != myConnectionId) return
                 isConnected = false
-                _events.tryEmit(ServerEvent.Connection(false, "Offline - warte auf Verbindung"))
+                _events.trySend(ServerEvent.Connection(false, "Offline - warte auf Verbindung"))
                 socket = null
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 if (connectionId != myConnectionId) return
                 isConnected = false
-                _events.tryEmit(ServerEvent.Connection(false, "Offline"))
+                _events.trySend(ServerEvent.Connection(false, "Offline"))
                 socket = null
             }
         })
@@ -102,11 +102,11 @@ class RealtimeClient {
         socket?.send(msg.toString())
     }
 
-    fun toggleItem(id: String, done: Boolean, checkedBy: String = "") {
+    fun toggleItem(id: String, done: Boolean, checkedBy: String = ""): Boolean {
         val msg = JSONObject()
             .put("type", "toggle_item")
             .put("payload", JSONObject().put("id", id).put("done", done).put("checkedBy", checkedBy))
-        socket?.send(msg.toString())
+        return socket?.send(msg.toString()) == true
     }
 
     fun setItemStatus(id: String, status: String, checkedBy: String = "") {
@@ -116,11 +116,11 @@ class RealtimeClient {
         socket?.send(msg.toString())
     }
 
-    fun removeItem(id: String) {
+    fun removeItem(id: String): Boolean {
         val msg = JSONObject()
             .put("type", "remove_item")
             .put("payload", JSONObject().put("id", id))
-        socket?.send(msg.toString())
+        return socket?.send(msg.toString()) == true
     }
 
     fun updateItem(id: String, name: String, quantity: String, assignedTo: String, status: String) {
@@ -141,23 +141,31 @@ class RealtimeClient {
             "snapshot" -> {
                 val payload = root.getJSONObject("payload")
                 val items = payload.optJSONArray("items") ?: JSONArray()
-                _events.tryEmit(ServerEvent.Snapshot(items.toShoppingItems()))
+                val listTypeStr = payload.optString("listType", "")
+                val listType = when (listTypeStr.uppercase()) {
+                    "PLANNUNG" -> ListType.PLANNUNG
+                    "COOKING" -> ListType.COOKING
+                    "NOTE" -> ListType.NOTE
+                    "SHOPPING" -> ListType.SHOPPING
+                    else -> null
+                }
+                _events.trySend(ServerEvent.Snapshot(items.toShoppingItems(), listType))
             }
             "item_added" -> {
                 val item = root.getJSONObject("payload").toShoppingItem()
-                _events.tryEmit(ServerEvent.ItemAdded(item))
+                _events.trySend(ServerEvent.ItemAdded(item))
             }
             "item_updated" -> {
                 val item = root.getJSONObject("payload").toShoppingItem()
-                _events.tryEmit(ServerEvent.ItemUpdated(item))
+                _events.trySend(ServerEvent.ItemUpdated(item))
             }
             "item_removed" -> {
                 val id = root.getJSONObject("payload").optString("id")
-                _events.tryEmit(ServerEvent.ItemRemoved(id))
+                _events.trySend(ServerEvent.ItemRemoved(id))
             }
             "error" -> {
                 val msg = root.getJSONObject("payload").optString("message", "Serverfehler")
-                _events.tryEmit(ServerEvent.Error(msg))
+                _events.trySend(ServerEvent.Error(msg))
             }
         }
     }
